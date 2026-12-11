@@ -16,7 +16,10 @@
       "name": "Every 30 Minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [0, 0]
+      "position": [
+        0,
+        0
+      ]
     },
     {
       "parameters": {
@@ -26,7 +29,10 @@
       "name": "Config",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [220, 0]
+      "position": [
+        220,
+        0
+      ]
     },
     {
       "parameters": {
@@ -37,7 +43,10 @@
       "name": "Get Prices",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [440, 0]
+      "position": [
+        440,
+        0
+      ]
     },
     {
       "parameters": {
@@ -52,7 +61,10 @@
       "name": "Get Recent Signatures",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [660, 0]
+      "position": [
+        660,
+        0
+      ]
     },
     {
       "parameters": {
@@ -62,7 +74,10 @@
       "name": "New Signatures Only",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [880, 0]
+      "position": [
+        880,
+        0
+      ]
     },
     {
       "parameters": {
@@ -70,7 +85,7 @@
         "url": "={{ $('Config').first().json.rpcUrl }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTransaction', params: [ $json.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 } ] }) }}",
+        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTransaction', params: [ $json.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 } ] }) }}",
         "options": {
           "batching": {
             "batch": {
@@ -84,17 +99,23 @@
       "name": "Get Transaction",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1100, 0]
+      "position": [
+        1100,
+        0
+      ]
     },
     {
       "parameters": {
-        "jsCode": "// Turn each transaction into one ledger row: SOL and USDC change for the watched wallet, with fiat value at run time.\nconst cfg = $('Config').first().json;\nconst prices = $('Get Prices').first().json;\nconst fiat = cfg.fiat;\nconst solPx = (prices.solana || {})[fiat] || null;\nconst usdcPx = (prices['usd-coin'] || {})[fiat] || null;\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || [];\n\nfunction keyOf(k) { return typeof k === 'string' ? k : k.pubkey; }\nfunction tokenAmt(list, owner, mint) {\n  return (list || [])\n    .filter(b => b.owner === owner && b.mint === mint)\n    .reduce((sum, b) => sum + Number((b.uiTokenAmount || {}).uiAmountString || 0), 0);\n}\n\nconst rows = [];\nfor (const item of $input.all()) {\n  const tx = item.json.result;\n  if (!tx || !tx.meta) continue;\n  const sig = tx.transaction.signatures[0];\n  const keys = tx.transaction.message.accountKeys.map(keyOf);\n  const i = keys.indexOf(cfg.wallet);\n  const solDelta = i >= 0 ? (tx.meta.postBalances[i] - tx.meta.preBalances[i]) / 1e9 : 0;\n  const usdcDelta = tokenAmt(tx.meta.postTokenBalances, cfg.wallet, cfg.usdcMint) - tokenAmt(tx.meta.preTokenBalances, cfg.wallet, cfg.usdcMint);\n  const feePaid = keys[0] === cfg.wallet ? tx.meta.fee / 1e9 : 0;\n  store.seen.push(sig);\n  if (solDelta === 0 && usdcDelta === 0) continue;\n  const fiatValue = (solPx ? solDelta * solPx : 0) + (usdcPx ? usdcDelta * usdcPx : 0);\n  rows.push({ json: {\n    date_utc: tx.blockTime ? new Date(tx.blockTime * 1000).toISOString() : '',\n    wallet_label: cfg.label,\n    direction: (solDelta + usdcDelta * (usdcPx || 1)) >= 0 ? 'in' : 'out',\n    sol_change: Number(solDelta.toFixed(9)),\n    usdc_change: Number(usdcDelta.toFixed(6)),\n    network_fee_sol: Number(feePaid.toFixed(9)),\n    [`value_${fiat}`]: Number(fiatValue.toFixed(2)),\n    price_source: 'CoinGecko spot at run time (verify against day-of price for tax filing)',\n    signature: sig,\n    explorer: `https://solscan.io/tx/${sig}`\n  }});\n}\n// Cap memory so static data stays small.\nstore.seen = store.seen.slice(-500);\nreturn rows;"
+        "jsCode": "// Turn each transaction into one ledger row: SOL and USDC change for the watched wallet, with fiat value at run time.\nconst cfg = $('Config').first().json;\nconst prices = $('Get Prices').first().json;\nconst fiat = cfg.fiat;\nconst solPx = (prices.solana || {})[fiat] || null;\nconst usdcPx = (prices['usd-coin'] || {})[fiat] || null;\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || [];\n\nfunction keyOf(k) { return typeof k === 'string' ? k : k.pubkey; }\nfunction tokenAmt(list, owner, mint) {\n  return (list || [])\n    .filter(b => b.owner === owner && b.mint === mint)\n    .reduce((sum, b) => sum + Number((b.uiTokenAmount || {}).uiAmountString || 0), 0);\n}\n\nconst rows = [];\nfor (const item of $input.all()) {\n  const tx = item.json.result;\n  if (!tx || !tx.meta) continue;\n  const sig = tx.transaction.signatures[0];\n  const keys = tx.transaction.message.accountKeys.map(keyOf);\n  const i = keys.indexOf(cfg.wallet);\n  const solDelta = i >= 0 ? (tx.meta.postBalances[i] - tx.meta.preBalances[i]) / 1e9 : 0;\n  const usdcDelta = tokenAmt(tx.meta.postTokenBalances, cfg.wallet, cfg.usdcMint) - tokenAmt(tx.meta.preTokenBalances, cfg.wallet, cfg.usdcMint);\n  const feePaid = keys[0] === cfg.wallet ? tx.meta.fee / 1e9 : 0;\n  store.seen.push(sig);\n  if (solDelta === 0 && usdcDelta === 0) continue;\n  const fiatValue = (solPx ? solDelta * solPx : 0) + (usdcPx ? usdcDelta * usdcPx : 0);\n  rows.push({ json: {\n    date_utc: tx.blockTime ? new Date(tx.blockTime * 1000).toISOString() : '',\n    wallet_label: cfg.label,\n    direction: fiatValue > 0 ? 'in' : fiatValue < 0 ? 'out' : (solDelta + usdcDelta >= 0 ? 'in' : 'out'),\n    sol_change: Number(solDelta.toFixed(9)),\n    usdc_change: Number(usdcDelta.toFixed(6)),\n    network_fee_sol: Number(feePaid.toFixed(9)),\n    [`value_${fiat}`]: Number(fiatValue.toFixed(2)),\n    price_source: 'CoinGecko spot at run time (verify against day-of price for tax filing)',\n    signature: sig,\n    explorer: `https://solscan.io/tx/${sig}`\n  }});\n}\n// Cap memory so static data stays small.\nstore.seen = store.seen.slice(-500);\nreturn rows;"
       },
       "id": "a1c3f0e2-0007-4b7a-9d10-000000000007",
       "name": "Build Ledger Rows",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1320, 0]
+      "position": [
+        1320,
+        0
+      ]
     },
     {
       "parameters": {
@@ -119,18 +140,95 @@
       "name": "Append to Google Sheet",
       "type": "n8n-nodes-base.googleSheets",
       "typeVersion": 4.5,
-      "position": [1540, 0]
+      "position": [
+        1540,
+        0
+      ]
     }
   ],
   "connections": {
-    "Every 30 Minutes": { "main": [[{ "node": "Config", "type": "main", "index": 0 }]] },
-    "Config": { "main": [[{ "node": "Get Prices", "type": "main", "index": 0 }]] },
-    "Get Prices": { "main": [[{ "node": "Get Recent Signatures", "type": "main", "index": 0 }]] },
-    "Get Recent Signatures": { "main": [[{ "node": "New Signatures Only", "type": "main", "index": 0 }]] },
-    "New Signatures Only": { "main": [[{ "node": "Get Transaction", "type": "main", "index": 0 }]] },
-    "Get Transaction": { "main": [[{ "node": "Build Ledger Rows", "type": "main", "index": 0 }]] },
-    "Build Ledger Rows": { "main": [[{ "node": "Append to Google Sheet", "type": "main", "index": 0 }]] }
+    "Every 30 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get Prices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Prices": {
+      "main": [
+        [
+          {
+            "node": "Get Recent Signatures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recent Signatures": {
+      "main": [
+        [
+          {
+            "node": "New Signatures Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Signatures Only": {
+      "main": [
+        [
+          {
+            "node": "Get Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Transaction": {
+      "main": [
+        [
+          {
+            "node": "Build Ledger Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Ledger Rows": {
+      "main": [
+        [
+          {
+            "node": "Append to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   },
-  "settings": { "executionOrder": "v1" },
-  "meta": { "templateCredsSetupCompleted": false }
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }
