@@ -1,0 +1,409 @@
+{
+  "name": "Solana Ops Kit - Solana Pay Invoice Reconciliation (USDC)",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "none",
+        "formTitle": "New USDC Invoice",
+        "formDescription": "Creates a Solana Pay link for one invoice.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Customer",
+              "fieldType": "text",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Description",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Amount USDC",
+              "fieldType": "number",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "625e105b-d675-5919-8964-7552b0855f78",
+      "name": "New Invoice Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// EDIT THESE VALUES. The recipient is the wallet that receives USDC. Use its public address only.\nreturn [{\n  json: {\n    recipient: 'PASTE_YOUR_SOLANA_ADDRESS_HERE',\n    merchantLabel: 'Your Business Name',\n    usdcMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'\n  }\n}];\n"
+      },
+      "id": "e762f999-df1f-5488-9aea-99b32566fb80",
+      "name": "Invoice Settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a Solana Pay transfer request with a unique reference key for this invoice.\nconst B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';\nfunction base58(bytes) {\n  let n = 0n;\n  for (const b of bytes) n = n * 256n + BigInt(b);\n  let s = '';\n  while (n > 0n) { s = B58[Number(n % 58n)] + s; n = n / 58n; }\n  for (const b of bytes) { if (b === 0) s = '1' + s; else break; }\n  return s;\n}\nfunction random32() {\n  const u = new Uint8Array(32);\n  if (globalThis.crypto && globalThis.crypto.getRandomValues) globalThis.crypto.getRandomValues(u);\n  else for (let i = 0; i < 32; i++) u[i] = Math.floor(Math.random() * 256);\n  return u;\n}\nconst s = $('Invoice Settings').first().json;\nconst f = $('New Invoice Form').first().json;\nconst pick = (...names) => names.map(n => f[n]).find(v => v !== undefined && v !== '');\nconst raw = pick('Amount USDC', 'amount_usdc');\nconst amount = Number(String(raw ?? '').replace(/[^0-9.]/g, ''));\nif (!(amount > 0)) throw new Error('Amount must be a positive number');\nconst amountStr = amount.toFixed(6).replace(/\\.?0+$/, '');\nconst reference = base58(random32());\nconst now = new Date().toISOString();\nconst invoiceId = 'INV-' + now.slice(0, 10).replace(/-/g, '') + '-' + reference.slice(0, 6);\nconst description = String(pick('Description', 'description') || invoiceId);\nconst enc = v => encodeURIComponent(v);\nconst payUrl = `solana:${s.recipient}?amount=${amountStr}&spl-token=${s.usdcMint}&reference=${reference}` +\n  `&label=${enc(s.merchantLabel)}&message=${enc(description)}&memo=${enc(invoiceId)}`;\nreturn [{ json: {\n  invoice_id: invoiceId,\n  created_utc: now,\n  customer: String(pick('Customer', 'customer') || ''),\n  description,\n  amount_usdc: Number(amountStr),\n  recipient: s.recipient,\n  reference,\n  pay_url: payUrl,\n  status: 'pending',\n  paid_utc: '', paid_signature: '', payer: '', received_usdc: ''\n} }];\n"
+      },
+      "id": "78bc8573-7678-5ea5-adeb-b703b1e9c6ca",
+      "name": "Build Payment Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Invoices"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "4fd4be7e-3d89-503d-8bf5-649ca12f0e76",
+      "name": "Save Invoice",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "=<div style=\"font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 20px;line-height:1.5\"><h2>Invoice {{ $('Build Payment Request').first().json.invoice_id }}</h2><p>Amount: {{ $('Build Payment Request').first().json.amount_usdc }} USDC</p><p><a href=\"{{ $('Build Payment Request').first().json.pay_url }}\">Open in a Solana wallet</a></p><p>Payment link to share or turn into a QR code:</p><p style=\"word-break:break-all\">{{ $('Build Payment Request').first().json.pay_url }}</p><p>The invoice is saved as pending and marks itself paid when the USDC arrives.</p></div>"
+      },
+      "id": "e097c982-76af-52c3-84e5-e820573d5e5a",
+      "name": "Show Payment Link",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 2
+            }
+          ]
+        }
+      },
+      "id": "365a43bf-4040-5ece-9d0e-3cee3512042d",
+      "name": "Every 2 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// EDIT IF NEEDED. Read-only chain access. Use a private RPC endpoint for heavy use.\nreturn [{ json: { rpcUrl: 'https://api.mainnet-beta.solana.com', usdcMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' } }];\n"
+      },
+      "id": "ea3cfa66-1024-5ac8-85b0-6346ae937705",
+      "name": "Watcher Settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Invoices"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "status",
+              "lookupValue": "pending"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "59ad36fe-eeb6-5bf6-9f19-83d913c9c272",
+      "name": "Get Pending Invoices",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        440,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Watcher Settings').first().json.rpcUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSignaturesForAddress', params: [ $json.reference, { limit: 10 } ] }) }}",
+        "options": {}
+      },
+      "id": "facc0c23-9b9c-54f6-ba80-3b6f1745cab2",
+      "name": "Check Reference",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pair each pending invoice with the transactions that touched its reference key.\nconst invoices = $('Get Pending Invoices').all();\nconst out = [];\n$input.all().forEach((item, i) => {\n  const inv = invoices[i] && invoices[i].json;\n  if (!inv || !inv.reference) return;\n  const sigs = (item.json.result || []).filter(s => !s.err).reverse(); // oldest first\n  for (const s of sigs.slice(0, 5)) {\n    out.push({ json: {\n      invoice_id: inv.invoice_id, recipient: inv.recipient, reference: inv.reference,\n      amount_usdc: Number(inv.amount_usdc), signature: s.signature\n    } });\n  }\n});\nreturn out;\n"
+      },
+      "id": "de650473-bcc4-5b76-ad93-02ac0efe8c6d",
+      "name": "Payment Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Watcher Settings').first().json.rpcUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTransaction', params: [ $json.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 } ] }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 400
+            }
+          }
+        }
+      },
+      "id": "3e5c2d77-27f0-5a9e-9376-78cacf28ae99",
+      "name": "Get Payment Transaction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Confirm the payment: the reference key is in the transaction and the recipient's USDC balance rose.\nconst cfg = $('Watcher Settings').first().json;\nconst cands = $('Payment Candidates').all();\nfunction keyOf(k) { return typeof k === 'string' ? k : k.pubkey; }\nfunction tokenAmt(list, owner, mint) {\n  return (list || [])\n    .filter(b => b.owner === owner && b.mint === mint)\n    .reduce((sum, b) => sum + Number((b.uiTokenAmount || {}).uiAmountString || 0), 0);\n}\nconst done = new Set();\nconst out = [];\n$input.all().forEach((item, i) => {\n  const c = cands[i].json;\n  if (done.has(c.invoice_id)) return;\n  const tx = item.json.result;\n  if (!tx || !tx.meta || tx.meta.err) return;\n  const keys = tx.transaction.message.accountKeys.map(keyOf);\n  if (!keys.includes(c.reference)) return;\n  const received = tokenAmt(tx.meta.postTokenBalances, c.recipient, cfg.usdcMint) - tokenAmt(tx.meta.preTokenBalances, c.recipient, cfg.usdcMint);\n  if (!(received > 0)) return;\n  done.add(c.invoice_id);\n  out.push({ json: {\n    invoice_id: c.invoice_id,\n    status: received + 1e-6 >= c.amount_usdc ? 'paid' : 'underpaid',\n    paid_utc: tx.blockTime ? new Date(tx.blockTime * 1000).toISOString() : '',\n    paid_signature: tx.transaction.signatures[0],\n    payer: keys[0],\n    received_usdc: Number(received.toFixed(6))\n  } });\n});\nreturn out;\n"
+      },
+      "id": "3a8c2f5f-f127-52ec-be1c-cc319963dfc4",
+      "name": "Verify Payment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Invoices"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "invoice_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "e475469c-7359-5a3a-a724-412c85efd877",
+      "name": "Mark Invoice Paid",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        260
+      ]
+    }
+  ],
+  "connections": {
+    "New Invoice Form": {
+      "main": [
+        [
+          {
+            "node": "Invoice Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoice Settings": {
+      "main": [
+        [
+          {
+            "node": "Build Payment Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Payment Request": {
+      "main": [
+        [
+          {
+            "node": "Save Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Invoice": {
+      "main": [
+        [
+          {
+            "node": "Show Payment Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 2 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Watcher Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Watcher Settings": {
+      "main": [
+        [
+          {
+            "node": "Get Pending Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Pending Invoices": {
+      "main": [
+        [
+          {
+            "node": "Check Reference",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Reference": {
+      "main": [
+        [
+          {
+            "node": "Payment Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payment Candidates": {
+      "main": [
+        [
+          {
+            "node": "Get Payment Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Payment Transaction": {
+      "main": [
+        [
+          {
+            "node": "Verify Payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Payment": {
+      "main": [
+        [
+          {
+            "node": "Mark Invoice Paid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
