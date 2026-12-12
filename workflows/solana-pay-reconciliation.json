@@ -161,9 +161,14 @@
             {
               "lookupColumn": "status",
               "lookupValue": "pending"
+            },
+            {
+              "lookupColumn": "status",
+              "lookupValue": "underpaid"
             }
           ]
         },
+        "combineFilters": "OR",
         "options": {}
       },
       "id": "59ad36fe-eeb6-5bf6-9f19-83d913c9c272",
@@ -233,7 +238,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Confirm the payment: the reference key is in the transaction and the recipient's USDC balance rose.\nconst cfg = $('Watcher Settings').first().json;\nconst cands = $('Payment Candidates').all();\nfunction keyOf(k) { return typeof k === 'string' ? k : k.pubkey; }\nfunction tokenAmt(list, owner, mint) {\n  return (list || [])\n    .filter(b => b.owner === owner && b.mint === mint)\n    .reduce((sum, b) => sum + Number((b.uiTokenAmount || {}).uiAmountString || 0), 0);\n}\nconst done = new Set();\nconst out = [];\n$input.all().forEach((item, i) => {\n  const c = cands[i].json;\n  if (done.has(c.invoice_id)) return;\n  const tx = item.json.result;\n  if (!tx || !tx.meta || tx.meta.err) return;\n  const keys = tx.transaction.message.accountKeys.map(keyOf);\n  if (!keys.includes(c.reference)) return;\n  const received = tokenAmt(tx.meta.postTokenBalances, c.recipient, cfg.usdcMint) - tokenAmt(tx.meta.preTokenBalances, c.recipient, cfg.usdcMint);\n  if (!(received > 0)) return;\n  done.add(c.invoice_id);\n  out.push({ json: {\n    invoice_id: c.invoice_id,\n    status: received + 1e-6 >= c.amount_usdc ? 'paid' : 'underpaid',\n    paid_utc: tx.blockTime ? new Date(tx.blockTime * 1000).toISOString() : '',\n    paid_signature: tx.transaction.signatures[0],\n    payer: keys[0],\n    received_usdc: Number(received.toFixed(6))\n  } });\n});\nreturn out;\n"
+        "jsCode": "// Confirm payments: the reference key is in the transaction and the recipient's USDC balance rose.\n// Amounts from every matching transaction are added up, so a top-up turns an underpaid invoice into paid.\nconst cfg = $('Watcher Settings').first().json;\nconst cands = $('Payment Candidates').all();\nfunction keyOf(k) { return typeof k === 'string' ? k : k.pubkey; }\nfunction tokenAmt(list, owner, mint) {\n  return (list || [])\n    .filter(b => b.owner === owner && b.mint === mint)\n    .reduce((sum, b) => sum + Number((b.uiTokenAmount || {}).uiAmountString || 0), 0);\n}\nconst byInvoice = {};\n$input.all().forEach((item, i) => {\n  const c = cands[i].json;\n  const tx = item.json.result;\n  if (!tx || !tx.meta || tx.meta.err) return;\n  const keys = tx.transaction.message.accountKeys.map(keyOf);\n  if (!keys.includes(c.reference)) return;\n  const received = tokenAmt(tx.meta.postTokenBalances, c.recipient, cfg.usdcMint) - tokenAmt(tx.meta.preTokenBalances, c.recipient, cfg.usdcMint);\n  if (!(received > 0)) return;\n  const sig = tx.transaction.signatures[0];\n  const r = byInvoice[c.invoice_id] || (byInvoice[c.invoice_id] = { c, total: 0, sigs: [], payer: keys[0], time: 0 });\n  if (r.sigs.includes(sig)) return;\n  r.total += received;\n  r.sigs.push(sig);\n  r.time = Math.max(r.time, tx.blockTime || 0);\n});\nreturn Object.values(byInvoice).map(r => ({ json: {\n  invoice_id: r.c.invoice_id,\n  status: r.total + 1e-6 >= r.c.amount_usdc ? 'paid' : 'underpaid',\n  paid_utc: r.time ? new Date(r.time * 1000).toISOString() : '',\n  paid_signature: r.sigs.join(' '),\n  payer: r.payer,\n  received_usdc: Number(r.total.toFixed(6))\n} }));\n"
       },
       "id": "3a8c2f5f-f127-52ec-be1c-cc319963dfc4",
       "name": "Verify Payment",
