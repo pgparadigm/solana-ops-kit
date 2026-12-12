@@ -10,11 +10,11 @@ Every template only reads public chain data. None of them hold private keys or m
 | --- | --- | --- |
 | [Wallet Ledger](workflows/solana-wallet-ledger.json) | Logs every SOL and USDC movement on a wallet to a Google Sheet, with the fiat value at run time, for bookkeeping | v0.1 |
 | [Wallet Activity Alerts](workflows/solana-wallet-alerts.json) | Watches one or more wallets and sends each incoming or outgoing SOL and USDC transfer to Telegram | v0.1 |
-| [Solana Pay Reconciliation](workflows/solana-pay-reconciliation.json) | Creates Solana Pay invoice links from a form, then marks each invoice paid in a Google Sheet when the matching USDC payment lands | v0.1 |
+| [Solana Pay Reconciliation](workflows/solana-pay-reconciliation.json) | Creates Solana Pay invoice links from a form, then marks each invoice paid in a Google Sheet when the matching USDC payment lands | v0.2 |
 | Payout Log CSV | Monthly CSV export of outgoing payments for accounting | Planned |
 | Approval Watch | Alerts when a new token delegate approval appears on a wallet | Planned |
 
-All three v0.1 templates were tested against Solana mainnet on a self-hosted n8n instance before release.
+All three templates were tested against Solana mainnet on a self-hosted n8n instance before release. Solana Pay Reconciliation v0.2 was also tested with a real phone wallet payment, which is how the missing-reference case was found.
 
 ## Before you start
 
@@ -53,7 +53,7 @@ The workflow has two parts in one file: a form that creates invoices, and a watc
 
 1. Import `workflows/solana-pay-reconciliation.json`.
 2. Create a Google Sheet with a tab named `Invoices` and this header row:
-   `invoice_id`, `created_utc`, `customer`, `description`, `amount_usdc`, `recipient`, `reference`, `pay_url`, `status`, `paid_utc`, `paid_signature`, `payer`, `received_usdc`
+   `invoice_id`, `created_utc`, `customer`, `description`, `amount_usdc`, `recipient`, `reference`, `pay_url`, `status`, `paid_utc`, `paid_signature`, `payer`, `received_usdc`, `match_method`
 3. Paste the sheet URL into **Save Invoice**, **Get Pending Invoices** and **Mark Invoice Paid**, and connect your Google credential on all three.
 4. Open **Invoice Settings** and set `recipient` to the public address that receives USDC, and `merchantLabel` to your business name.
 5. Activate the workflow. Open the form URL shown on **New Invoice Form**, enter a description and an amount, and submit.
@@ -61,6 +61,8 @@ The workflow has two parts in one file: a form that creates invoices, and a watc
 7. Every 2 minutes the watcher looks up each pending invoice's reference key on chain. When it finds the payment, it checks that the recipient's USDC balance rose and sets `status` to `paid` (or `underpaid` if less arrived), with the time, signature and payer.
 
 How it works: each invoice gets a random reference key that is added to the payment link. Solana Pay wallets include that key in the payment transaction, which lets the watcher find the payment without scanning your whole wallet history.
+
+Backup match: some wallet apps pay the right address and amount but drop the reference key. When no payment carries the key, the watcher looks at USDC transfers into the recipient's account made after the invoice was created, and accepts one only if the amount matches exactly. The `match_method` column shows `reference` or `amount`. If you issue several invoices for the same amount at the same time, an amount match cannot tell them apart, so vary the amounts by a cent or ask payers to use a wallet that keeps the reference.
 
 Security note: the form is public to anyone with its URL. To restrict it, turn on authentication in **New Invoice Form**.
 
