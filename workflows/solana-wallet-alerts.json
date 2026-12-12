@@ -1,0 +1,201 @@
+{
+  "name": "Solana Ops Kit - Wallet Activity Alerts (SOL + USDC to Telegram)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "31b869ab-7211-535c-ae83-1830127db220",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// EDIT THESE VALUES. This workflow only reads public chain data. It never holds keys or moves funds.\n// Add one line per wallet you want to watch.\nconst wallets = [\n  { wallet: 'PASTE_SOLANA_ADDRESS_HERE', label: 'Main wallet' },\n  // { wallet: 'SECOND_SOLANA_ADDRESS', label: 'Treasury' },\n];\nconst settings = {\n  rpcUrl: 'https://api.mainnet-beta.solana.com',\n  usdcMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',\n  minSol: 0.001,          // ignore SOL moves smaller than this (fees, dust)\n  minUsdc: 0.01,          // ignore USDC moves smaller than this\n  lookback: 15,           // signatures checked per wallet per run\n  alertOnFirstRun: false  // false = first run only records history, so you are not flooded\n};\nreturn wallets.map(w => ({ json: { ...settings, ...w } }));\n"
+      },
+      "id": "4dde81c3-4483-5cdf-b5a8-45748aa020fe",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.rpcUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSignaturesForAddress', params: [ $json.wallet, { limit: $json.lookback } ] }) }}",
+        "options": {}
+      },
+      "id": "afa85a57-f83a-5bd7-80fb-82fb0a97d900",
+      "name": "Get Recent Signatures",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keep only successful transactions not alerted before, per wallet.\n// Memory lives in workflow static data, which persists only when the workflow is active (not on manual test runs).\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || {};\nconst cfgs = $('Config').all();\nconst out = [];\n$input.all().forEach((item, i) => {\n  const cfg = cfgs[i].json;\n  const sigs = (item.json.result || []).filter(s => !s.err);\n  const known = store.seen[cfg.wallet];\n  if (!known && !cfg.alertOnFirstRun) {\n    // First run for this wallet: record history, send nothing.\n    store.seen[cfg.wallet] = sigs.map(s => s.signature);\n    return;\n  }\n  const seen = new Set(known || []);\n  const fresh = sigs.filter(s => !seen.has(s.signature)).reverse(); // oldest first\n  for (const s of fresh) out.push({ json: { ...cfg, signature: s.signature } });\n});\nreturn out;\n"
+      },
+      "id": "540ce6a3-d905-5b81-8105-843e83cfab46",
+      "name": "New Signatures Only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.rpcUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTransaction', params: [ $json.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 } ] }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 400
+            }
+          }
+        }
+      },
+      "id": "649a4894-ac00-5c79-8ba3-3d311952beb3",
+      "name": "Get Transaction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn each new transaction into one alert message for the wallet it belongs to.\nconst src = $('New Signatures Only').all();\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || {};\n\nfunction keyOf(k) { return typeof k === 'string' ? k : k.pubkey; }\nfunction tokenAmt(list, owner, mint) {\n  return (list || [])\n    .filter(b => b.owner === owner && b.mint === mint)\n    .reduce((sum, b) => sum + Number((b.uiTokenAmount || {}).uiAmountString || 0), 0);\n}\nfunction short(a) { return a ? a.slice(0, 4) + '...' + a.slice(-4) : ''; }\nfunction fmt(v, unit) { return (v > 0 ? '+' : '') + Number(v.toFixed(unit === 'SOL' ? 6 : 2)) + ' ' + unit; }\n\nfunction counterparty(tx, keys, wallet, mint, preferToken) {\n  const owners = {};\n  for (const b of [...(tx.meta.preTokenBalances || []), ...(tx.meta.postTokenBalances || [])]) owners[keys[b.accountIndex]] = b.owner;\n  const ixs = [...(tx.transaction.message.instructions || [])];\n  for (const inner of tx.meta.innerInstructions || []) ixs.push(...inner.instructions);\n  let solCp = null, tokCp = null;\n  for (const ix of ixs) {\n    const p = ix.parsed;\n    if (!p || typeof p !== 'object' || !p.info) continue;\n    const info = p.info;\n    if (ix.program === 'system' && p.type === 'transfer') {\n      if (!solCp && info.destination === wallet) solCp = info.source;\n      else if (!solCp && info.source === wallet) solCp = info.destination;\n    }\n    if (ix.program === 'spl-token' && (p.type === 'transfer' || p.type === 'transferChecked')) {\n      if (info.mint && info.mint !== mint) continue;\n      const auth = info.authority || info.multisigAuthority;\n      const srcOwner = owners[info.source] || auth;\n      const dstOwner = owners[info.destination];\n      if (!tokCp && dstOwner === wallet && srcOwner !== wallet) tokCp = srcOwner;\n      else if (!tokCp && srcOwner === wallet && dstOwner && dstOwner !== wallet) tokCp = dstOwner;\n    }\n  }\n  return preferToken ? (tokCp || solCp) : (solCp || tokCp);\n}\n\nconst out = [];\n$input.all().forEach((item, i) => {\n  const c = src[i].json;\n  store.seen[c.wallet] = store.seen[c.wallet] || [];\n  store.seen[c.wallet].push(c.signature);\n  store.seen[c.wallet] = store.seen[c.wallet].slice(-300);\n  const tx = item.json.result;\n  if (!tx || !tx.meta) return;\n  const keys = tx.transaction.message.accountKeys.map(keyOf);\n  const idx = keys.indexOf(c.wallet);\n  const sol = idx >= 0 ? (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9 : 0;\n  const fee = keys[0] === c.wallet ? tx.meta.fee / 1e9 : 0;\n  const usdc = tokenAmt(tx.meta.postTokenBalances, c.wallet, c.usdcMint) - tokenAmt(tx.meta.preTokenBalances, c.wallet, c.usdcMint);\n  const parts = [];\n  const solMoved = Math.abs(sol + fee) >= c.minSol;\n  const usdcMoved = Math.abs(usdc) >= c.minUsdc;\n  if (usdcMoved) parts.push(fmt(usdc, 'USDC'));\n  if (solMoved) parts.push(fmt(sol, 'SOL'));\n  if (!parts.length) return;\n  const signs = [usdcMoved ? Math.sign(usdc) : 0, solMoved ? Math.sign(sol + fee) : 0].filter(Boolean);\n  const direction = signs.every(s => s > 0) ? 'IN' : signs.every(s => s < 0) ? 'OUT' : 'SWAP';\n  const cp = direction === 'SWAP' ? null : counterparty(tx, keys, c.wallet, c.usdcMint, usdcMoved);\n  const when = tx.blockTime ? new Date(tx.blockTime * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '';\n  const sig = c.signature;\n  const lines = [\n    `${direction} on ${c.label}`,\n    parts.join(' and '),\n    cp ? `${direction === 'IN' ? 'From' : 'To'}: ${short(cp)}` : null,\n    fee ? `Network fee: ${Number(fee.toFixed(9))} SOL` : null,\n    when,\n    `https://solscan.io/tx/${sig}`\n  ].filter(Boolean);\n  out.push({ json: {\n    wallet_label: c.label, wallet: c.wallet, direction,\n    sol_change: Number(sol.toFixed(9)), usdc_change: Number(usdc.toFixed(6)),\n    counterparty: cp || '', signature: sig, message: lines.join('\\n')\n  } });\n});\nreturn out;\n"
+      },
+      "id": "e9ad6778-da45-5cdb-a456-440410561c0f",
+      "name": "Build Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "PASTE_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true
+        }
+      },
+      "id": "2caccd33-a6c6-5093-9cfa-46f3dc2331a2",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get Recent Signatures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recent Signatures": {
+      "main": [
+        [
+          {
+            "node": "New Signatures Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Signatures Only": {
+      "main": [
+        [
+          {
+            "node": "Get Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Transaction": {
+      "main": [
+        [
+          {
+            "node": "Build Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alerts": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
